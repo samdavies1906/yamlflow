@@ -1,0 +1,36 @@
+# One designer, several engine versions: an example deployment.
+#
+#   docker compose -f deploy/designer-versions.yml up
+#
+# `designer` is the front end users open. Its version picker offers every engine in
+# YAMLFLOW_ENGINES. It answers for its own version ("self") and proxies the others to
+# small API containers: the same image at older tags, running plain `yamlflow designer`.
+# Only `designer` needs a port; the engines stay on the internal network.
+#
+# To add a version, add a service from that tag and an entry to YAMLFLOW_ENGINES. To drop
+# one, remove both. Files stamped with a version no longer offered still open; they are
+# checked against the version picked and re-stamped with it.
+#
+# Engines must publish a catalog format the front end understands (schema.CATALOG_FORMAT),
+# so run the newest image as `designer`.
+
+x-engine: &engine
+  command: ["uv", "run", "--extra", "designer", "yamlflow", "designer", "--host", "0.0.0.0", "--port", "8000"]
+  restart: unless-stopped
+
+services:
+  designer:
+    <<: *engine
+    image: ${YAMLFLOW_IMAGE:-yamlflow}:1.5.0
+    environment:
+      YAMLFLOW_ENGINES: "1.5.0=self,1.4.0=http://engine-1-4:8000,1.3.2=http://engine-1-3:8000"
+      YAMLFLOW_DEFAULT_ENGINE: "1.5.0"
+    ports: ["8000:8000"]
+
+  engine-1-4:
+    <<: *engine
+    image: ${YAMLFLOW_IMAGE:-yamlflow}:1.4.0
+
+  engine-1-3:
+    <<: *engine
+    image: ${YAMLFLOW_IMAGE:-yamlflow}:1.3.2

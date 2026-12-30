@@ -1,0 +1,74 @@
+name: pokemon
+description: The first Pokemon from PokeAPI as a flat CSV, plus a summary per type
+engine: 0.1.0
+jobs:
+  - name: pokedex
+    extract:
+      - name: pokemon
+        type: api
+        url: https://pokeapi.co/api/v2/pokemon
+        params:
+          limit: 151
+        records_path: results
+        follow:
+          url_field: url
+          concurrency: 1
+        log_count: true
+        log_schema: true
+    transform:
+      # Each response has dozens of fields; keep the few this job uses.
+      - type: keep_columns
+        columns: [id, name, height, weight, base_experience, types, stats]
+      - type: sql
+        query: |
+          SELECT id,
+                 name,
+                 types[0].type.name                      AS primary_type,
+                 try_element_at(types, 2).type.name      AS secondary_type,
+                 CAST(height AS DOUBLE) / 10            AS height_m,
+                 CAST(weight AS DOUBLE) / 10            AS weight_kg,
+                 base_experience,
+                 try_element_at(stat, 'hp')              AS hp,
+                 try_element_at(stat, 'attack')          AS attack,
+                 try_element_at(stat, 'defense')         AS defense,
+                 try_element_at(stat, 'special-attack')  AS special_attack,
+                 try_element_at(stat, 'special-defense') AS special_defense,
+                 try_element_at(stat, 'speed')           AS speed,
+                 aggregate(stats, CAST(0 AS BIGINT), (total, s) -> total + s.base_stat) AS total_stats
+          FROM (
+            SELECT *, map_from_entries(transform(stats, s -> struct(s.stat.name, s.base_stat))) AS stat
+            FROM __THIS__
+          )
+      - type: sort
+        by: [id]
+    load:
+      - type: temp
+        table: pokedex
+      - type: local
+        format: csv
+        path: .run_local/pokemon/pokedex/
+        file_name: pokemon.csv
+        mode: overwrite
+
+  - name: type_summary
+    extract:
+      - name: pokedex
+        type: temp
+        table: pokedex
+        log_count: true
+        log_schema: true
+    transform:
+      - type: aggregate
+        group_by: [primary_type]
+        aggregations:
+          pokemon: count(*)
+          avg_total_stats: round(avg(total_stats), 1)
+          strongest: max_by(name, total_stats)
+      - type: sort
+        by: [pokemon desc, primary_type]
+    load:
+      - type: local
+        format: csv
+        path: .run_local/pokemon/types/
+        file_name: types.csv
+        mode: overwrite

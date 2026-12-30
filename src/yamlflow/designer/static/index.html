@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yamlflow designer</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">yamlflow <span>designer</span>
+      <select id="engine" aria-label="Engine version" hidden></select><span id="engine-tag" class="engine-tag" hidden></span></div>
+    <div class="actions">
+      <a class="docs-link" id="docs-link" href="/docs/" target="_blank" rel="noopener" title="Reference for every stage and option. Tip: Ctrl+click (⌘+click) any field, stage or job here to open its docs.">Docs ↗</a>
+      <button id="btn-new" type="button">New</button>
+      <button id="btn-import" type="button">Import YAML</button>
+      <button id="btn-copy" type="button">Copy YAML</button>
+      <button id="btn-download" type="button" class="primary">Download YAML</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section id="editor" class="editor" aria-label="Workflow editor"></section>
+
+    <aside class="side" aria-label="Output">
+      <div class="status" id="status" role="status" aria-live="polite">Loading…</div>
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="yaml" aria-selected="true">YAML</button>
+        <button role="tab" data-tab="plan" aria-selected="false">Run plan</button>
+        <button role="tab" data-tab="errors" aria-selected="false">Problems <span id="err-count"></span></button>
+      </div>
+      <pre id="tab-yaml" class="panel yaml"></pre>
+      <div id="tab-plan" class="panel" hidden></div>
+      <div id="tab-errors" class="panel" hidden></div>
+    </aside>
+  </main>
+
+  <dialog id="import-dialog">
+    <form method="dialog" class="import-form">
+      <h2>Import a workflow</h2>
+      <p>Paste YAML or choose a file. It replaces the current workflow.</p>
+      <input type="file" id="import-file" accept=".yaml,.yml">
+      <textarea id="import-text" rows="16" spellcheck="false" placeholder="name: my_workflow&#10;jobs: ..."></textarea>
+      <p class="error" id="import-error"></p>
+      <div class="dialog-actions">
+        <button value="cancel" type="submit">Cancel</button>
+        <button value="ok" id="import-ok" type="button" class="primary">Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/common.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

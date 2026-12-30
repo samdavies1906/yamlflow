@@ -1,0 +1,89 @@
+name: earthquakes
+description: The past week's earthquakes from the USGS feed, cleaned, with a daily summary and the strongest ten
+engine: 0.1.0
+jobs:
+  - name: quakes
+    extract:
+      # One GeoJSON document; each item in `features` is one event.
+      - name: feed
+        type: api
+        url: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_week.geojson
+        records_path: features
+        log_count: true
+    transform:
+      - type: sql
+        query: |
+          SELECT id,
+                 properties.mag                       AS magnitude,
+                 properties.magType                   AS magnitude_type,
+                 properties.place                     AS place,
+                 timestamp_millis(properties.time)    AS event_time,
+                 geometry.coordinates[1]              AS latitude,
+                 geometry.coordinates[0]              AS longitude,
+                 geometry.coordinates[2]              AS depth_km,
+                 properties.tsunami = 1               AS tsunami_warning,
+                 properties.type                      AS event_type
+          FROM __THIS__
+      # The feed also has quarry blasts, explosions and events with no magnitude yet.
+      - type: filter
+        condition: "event_type = 'earthquake' AND magnitude IS NOT NULL"
+      - type: with_columns
+        columns:
+          # "4 km SW of Anza, CA" -> "Anza, CA"; places with no "of" stay as they are.
+          area: "coalesce(nullif(regexp_extract(place, ' of (.*)$', 1), ''), place)"
+          event_date: "to_date(event_time)"
+      - type: validate
+        checks:
+          - {type: not_null, columns: [id, event_time]}
+          - {type: unique, columns: [id]}
+          - {type: expression, condition: "latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180"}
+          - {type: row_count, min: 1}
+      - type: sort
+        by: [event_time desc]
+    load:
+      - type: temp
+        table: quakes
+      - type: local
+        format: csv
+        path: .run_local/earthquakes/all/
+        file_name: earthquakes.csv
+        mode: overwrite
+
+  - parallel:
+      - name: daily_summary
+        extract:
+          - {name: quakes, type: temp, table: quakes}
+        transform:
+          - type: aggregate
+            group_by: [event_date]
+            aggregations:
+              earthquakes: count(*)
+              magnitude_4_plus: count_if(magnitude >= 4)
+              avg_magnitude: round(avg(magnitude), 2)
+              max_magnitude: max(magnitude)
+              strongest_at: max_by(place, magnitude)
+          - type: sort
+            by: [event_date]
+        load:
+          - type: local
+            format: csv
+            path: .run_local/earthquakes/daily/
+            file_name: daily.csv
+            mode: overwrite
+
+      - name: strongest
+        extract:
+          - {name: quakes, type: temp, table: quakes}
+        transform:
+          - type: sort
+            by: [magnitude desc, event_time]
+          - type: limit
+            n: 10
+          - type: keep_columns
+            columns: [event_time, magnitude, magnitude_type, place, depth_km, tsunami_warning]
+        load:
+          - type: local
+            format: csv
+            path: .run_local/earthquakes/strongest/
+            file_name: strongest.csv
+            mode: overwrite

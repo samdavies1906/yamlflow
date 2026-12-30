@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The AWS SDK v2 modules that hadoop-aws (S3A) and Iceberg (Glue, S3FileIO, DynamoDB
+     lock manager, Lake Formation) use, in place of the 700 MB all-services bundle.
+     The Dockerfile resolves them with `mvn dependency:copy-dependencies`; the version
+     comes from the AWS_SDK_VERSION build arg. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>yamlflow</groupId>
+  <artifactId>spark-aws-jars</artifactId>
+  <version>0</version>
+  <properties>
+    <aws.sdk.version>2.54.17</aws.sdk.version>
+  </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${aws.sdk.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>s3</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>s3-transfer-manager</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>sts</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>kms</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>glue</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>dynamodb</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>lakeformation</artifactId></dependency>
+    <!-- profile credentials with SSO, as the bundle supports -->
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>sso</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>ssooidc</artifactId></dependency>
+    <!-- HTTP clients: apache (S3A sync), netty-nio (S3A async), apache5 + url-connection (Iceberg) -->
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>apache-client</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>apache5-client</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>url-connection-client</artifactId></dependency>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>netty-nio-client</artifactId></dependency>
+  </dependencies>
+</project>

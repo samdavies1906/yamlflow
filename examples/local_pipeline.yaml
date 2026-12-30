@@ -1,0 +1,81 @@
+# Local example: reads and writes files on this machine only (type: local), so it needs no
+# S3, database or other mocks. examples/run_local.py generates the input and runs it:
+#
+#   docker compose run --rm --no-deps app python examples/run_local.py
+#
+#   step 1   clean_orders ──> temp: orders ──┬── daily_revenue       (one named CSV per run day)
+#   step 2                                   └── revenue_by_country  (JSON, one file)
+#
+# Paths are relative to the project folder (run_local.py runs from there).
+name: local_orders
+description: Clean generated orders, then summarise them two ways in parallel
+engine: 0.1.0
+
+jobs:
+  # Step 1: read the CSV, clean it, and hand it to step 2 as a temp table.
+  - name: clean_orders
+    extract:
+      - name: raw_orders
+        type: local
+        format: csv
+        path: .run_local/input/orders.csv
+    transform:
+      # csv types are inferred; cast pins the ones that matter.
+      - type: cast
+        columns: {amount: double, order_date: date}
+      - type: deduplicate
+        keys: [order_id]
+      - type: filter
+        condition: status = 'completed'
+      - type: with_columns
+        columns:
+          size: CASE WHEN amount >= 100 THEN 'large' ELSE 'small' END
+    load:
+      - type: temp
+        table: orders
+      - type: local
+        format: parquet
+        path: .run_local/output/clean_orders/
+        mode: overwrite
+
+  # Step 2: both jobs start together, once step 1 has finished.
+  - parallel:
+      - name: daily_revenue
+        extract:
+          - name: orders
+            type: temp
+            table: orders
+        transform:
+          - type: aggregate
+            group_by: [order_date]
+            aggregations:
+              orders: count(*)
+              revenue: round(sum(amount), 2)
+          - type: sort
+            by: [order_date]
+        load:
+          - type: local
+            format: csv
+            path: .run_local/output/daily_revenue/{ts:%Y%m%d}/
+            file_name: daily_revenue.csv
+            mode: overwrite
+
+      - name: revenue_by_country
+        extract:
+          - name: orders
+            type: temp
+            table: orders
+        transform:
+          - type: aggregate
+            group_by: [country, size]
+            aggregations:
+              customers: count(DISTINCT customer)
+              revenue: round(sum(amount), 2)
+          - type: sort
+            by: [country, size]
+        load:
+          - type: local
+            format: json
+            path: .run_local/output/revenue_by_country/
+            file_name: revenue_by_country.json
+            mode: overwrite

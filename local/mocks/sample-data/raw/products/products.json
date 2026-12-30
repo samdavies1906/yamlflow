@@ -1,0 +1,4 @@
+{"product_id": "P-01", "name": "Notebook", "category": "stationery", "attributes": {"colour": "black", "pages": 120}}
+{"product_id": "P-02", "name": "Mechanical keyboard", "category": "electronics", "attributes": {"colour": "grey"}}
+{"product_id": "P-03", "name": "Pencil", "category": "stationery", "attributes": {"colour": "yellow"}}
+{"product_id": "P-04", "name": "Desk lamp", "category": "home", "attributes": {"colour": "white"}}

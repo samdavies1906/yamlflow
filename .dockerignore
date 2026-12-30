@@ -1,0 +1,18 @@
+.venv
+.git
+.pytest_cache
+.ruff_cache
+dist
+spark-warehouse
+**/__pycache__
+.coverage
+.run_local
+# secrets and local-only state: never bake into the image
+.env
+.env.*
+.codegraph
+metastore_db
+derby.log
+site
+.idea
+.vscode

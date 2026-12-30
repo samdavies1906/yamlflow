@@ -1,0 +1,171 @@
+# End-to-end example: five jobs, each a complete extract -> transform -> load pipeline.
+#
+#   orders_etl ────┐  temp: orders            ┌── daily_revenue     (Postgres + timestamped CSV)
+#                  ├──> enrich_orders ──────────┤  temp: enriched_orders
+#   customers_etl ─┘  temp: customers_fx      └── customer_summary  (Iceberg)
+#                     (also S3 parquet + Iceberg merge)
+#
+# Steps under `jobs:` run top to bottom; a `parallel:` group starts its jobs together and
+# the next step waits for all of them. Jobs hand data over through temp tables
+# (`load: type: temp` -> `extract: type: temp`), which must come from an earlier step.
+#
+# Locally:  make run CONFIG=examples/orders_pipeline.yaml
+# From S3:  make run CONFIG=s3://yamlflow-config/workflows/orders_pipeline.yaml
+# One job:  make run CONFIG=examples/orders_pipeline.yaml ARGS="--job daily_revenue"
+#
+# Connections and catalogs are written on the stages that use them; database logins come
+# from AWS Secrets Manager (moto locally, seeded by `make seed`). Spark settings are not
+# in this file: locally they come from docker/spark/spark-defaults.conf, and on a cluster
+# from spark-submit --conf. ${NAME:-default} reads environment variables.
+name: orders_pipeline
+description: Enrich raw orders and publish to S3, Iceberg (Glue) and Postgres.
+engine: 0.1.0          # the yamlflow version this file was written for (the designer sets it)
+
+jobs:
+  # Step 1: both start at once.
+  - parallel:
+      - name: orders_etl
+        extract:
+          - name: raw_orders
+            type: s3
+            format: csv
+            path: s3://${DATA_BUCKET:-yamlflow-data}/raw/orders/
+          - name: products
+            type: s3
+            format: json
+            path: s3://${DATA_BUCKET:-yamlflow-data}/raw/products/
+        transform:
+          # csv types are inferred; cast pins the ones that matter.
+          - type: cast
+            input: raw_orders
+            columns: {product_id: string, unit_price: "decimal(10,2)", order_ts: timestamp}
+          - type: deduplicate
+            keys: [order_id]
+          - type: filter
+            condition: "status = 'completed'"
+          - type: sql
+            query: |
+              SELECT o.*, p.name AS product_name, p.category
+              FROM __THIS__ o JOIN products p USING (product_id)
+        load:
+          - { type: temp, table: orders }
+
+      - name: customers_etl
+        extract:
+          - name: customers
+            type: database
+            connection:
+              adapter: postgres
+              host: ${PG_HOST:-localhost}
+              database: shop
+              secret: { secret_id: yamlflow/shop_db }
+            query: SELECT customer_id, name, country, currency FROM public.customers
+          - name: fx_rates
+            type: api
+            url: ${API_BASE_URL:-http://localhost:8080}/v1/fx-rates
+            auth: { type: bearer, token_secret: { secret_id: yamlflow/fx_api_token } }
+            records_path: data
+            pagination: { type: page, param: page, start: 1, max_pages: 20 }
+        transform:
+          - type: sql
+            query: |
+              SELECT c.*, fx.rate_to_usd
+              FROM customers c LEFT JOIN fx_rates fx ON fx.currency = c.currency
+        load:
+          - { type: temp, table: customers_fx }
+
+  # Step 2: starts when step 1 has finished (it reads both temp tables).
+  - name: enrich_orders
+    extract:
+      - { name: orders, type: temp, table: orders }
+      - { name: customers, type: temp, table: customers_fx }
+    transform:
+      - name: enriched
+        type: sql
+        query: |
+          SELECT o.order_id, o.order_ts, to_date(o.order_ts) AS order_date,
+                 c.customer_id, c.name AS customer_name, c.country,
+                 o.product_id, o.product_name, o.category,
+                 o.quantity, o.unit_price,
+                 o.quantity * o.unit_price                              AS amount_local,
+                 c.currency,
+                 round(o.quantity * o.unit_price / c.rate_to_usd, 2)   AS amount_usd
+          FROM orders o JOIN customers c USING (customer_id)
+      - type: validate
+        checks:
+          - { type: not_null, columns: [order_id, customer_id, amount_usd] }
+          - { type: unique, columns: [order_id] }
+          - { type: expression, condition: "quantity > 0" }
+          - { type: row_count, min: 1 }
+    load:   # all three run in parallel off one cached result
+      - name: curated_parquet
+        type: s3
+        format: parquet
+        path: s3://${DATA_BUCKET:-yamlflow-data}/curated/orders/
+        mode: overwrite
+        partition_by: [order_date]
+      - name: orders_iceberg
+        type: iceberg
+        table: glue.analytics.orders
+        catalog: { type: glue, warehouse: "${WAREHOUSE:-s3://yamlflow-warehouse/iceberg}" }
+        mode: merge
+        merge_keys: [order_id]
+        partition_by: ["days(order_ts)"]
+        table_properties: { format-version: 2 }
+      - { type: temp, table: enriched_orders }
+
+  # The next two jobs both read `enriched_orders` and run at the same time.
+
+  # Step 3: both read enriched_orders, at the same time.
+  - parallel:
+      - name: daily_revenue
+        extract:
+          - { name: enriched, type: temp, table: enriched_orders }
+        transform:
+          - type: aggregate
+            group_by: [order_date, country]
+            aggregations:
+              orders: count(*)
+              revenue_usd: round(sum(amount_usd), 2)
+        load:
+          - name: daily_revenue_db
+            type: database
+            connection:
+              adapter: postgres
+              host: ${PG_HOST:-localhost}
+              database: shop
+              secret: { secret_id: yamlflow/shop_db }
+            table: reporting.daily_revenue
+            mode: overwrite
+            log_count: true
+          - name: daily_revenue_export
+            type: s3
+            format: csv
+            path: s3://${DATA_BUCKET:-yamlflow-data}/exports/daily_revenue/{ts:%Y/%m/%d}
+            file_name: daily_revenue_{ts:%Y%m%dT%H%M%S}.csv
+            mode: overwrite
+
+      - name: customer_summary
+        extract:
+          - { name: enriched, type: temp, table: enriched_orders }
+        transform:
+          - type: aggregate
+            group_by: [customer_id, customer_name, country]
+            aggregations:
+              orders: count(*)
+              lifetime_usd: round(sum(amount_usd), 2)
+              last_order_ts: max(order_ts)
+        load:
+          - name: customer_summary_iceberg
+            type: iceberg
+            table: glue.analytics.customer_summary
+            catalog: { type: glue, warehouse: "${WAREHOUSE:-s3://yamlflow-warehouse/iceberg}" }
+            mode: overwrite
+
+# Once every job has succeeded. Failures are alerted by whoever starts the run:
+# yamlflow run --alert-topic <arn>, or notify_failure() around start_workflow().
+post_actions:
+  - name: tell_the_team
+    type: sns
+    topic_arn: arn:aws:sns:${AWS_REGION:-us-east-1}:${AWS_ACCOUNT_ID:-123456789012}:yamlflow-notifications
+    subject: "orders pipeline loaded {date}"
